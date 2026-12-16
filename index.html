@@ -347,6 +347,10 @@
           <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
           <span>Analisis &amp; Tindak Lanjut</span>
         </button>
+        <button data-page="rekap" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl font-medium transition">
+          <i data-lucide="table-2" class="w-4 h-4"></i>
+          <span>Rekap &amp; Grafik</span>
+        </button>
         <button data-page="dokumen" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl font-medium transition">
           <i data-lucide="file-text" class="w-4 h-4"></i>
           <span>Preview Dokumen</span>
@@ -519,10 +523,16 @@ function hydrateDatabase(raw) {
         paperName: String(a.paperName ?? ""),
         paperText: String(a.paperText ?? ""),
         scores: a.scores && typeof a.scores === "object" ? { ...a.scores } : {},
+        remedialScores: a.remedialScores && typeof a.remedialScores === "object" ? { ...a.remedialScores } : {},
+        itemCount: Number(a.itemCount ?? 0),
+        itemMaxScores: Array.isArray(a.itemMaxScores) ? a.itemMaxScores.map((n) => Number(n) || 1) : [],
+        itemScores: a.itemScores && typeof a.itemScores === "object" ? structuredClone(a.itemScores) : {},
         remedialText: String(a.remedialText ?? ""),
         remedialQ: String(a.remedialQ ?? ""),
+        remedialKey: String(a.remedialKey ?? ""),
         enrichText: String(a.enrichText ?? ""),
         enrichQ: String(a.enrichQ ?? ""),
+        enrichKey: String(a.enrichKey ?? ""),
         reflection: String(a.reflection ?? "")
       }))
     : [];
@@ -541,6 +551,8 @@ let db = hydrateDatabase(null);
 let activeStorageScope = "local_guest";
 let currentPage = "dashboard";
 let selectedAssessmentId = "";
+let rekapFilterClass = "";
+let rekapFilterSubject = "";
 let studentFilterClass = "";
 let studentSearchQuery = "";
 let selectedStudentIds = new Set();
@@ -981,6 +993,7 @@ const PAGE_TITLES = {
   guru: "Data Guru & Pengampu",
   asesmen: "Input Asesmen & Nilai",
   analisis: "Analisis Hasil & Tindak Lanjut",
+  rekap: "Rekap Lintas Asesmen & Grafik",
   dokumen: "Pratinjau & Cetak Dokumen",
   backup: "Cadangan & Pemulihan Data"
 };
@@ -1096,17 +1109,34 @@ function getAssessmentAnalysis(a) {
     const raw = a.scores?.[st.id];
     const hasScore = raw !== undefined && raw !== "" && !isNaN(Number(raw));
     const score = hasScore ? Number(raw) : null;
+    const passed = hasScore && score >= kktp;
+
+    const rawRem = a.remedialScores?.[st.id];
+    const hasRemedialScore = rawRem !== undefined && rawRem !== "" && !isNaN(Number(rawRem));
+    const remedialScore = hasRemedialScore ? Number(rawRem) : null;
+
+    let finalScore = score;
+    if (hasScore && !passed && hasRemedialScore) {
+      finalScore = remedialScore >= kktp ? kktp : Math.max(score, remedialScore);
+    }
+    const passedAfterRemedial = hasScore && (passed || (finalScore !== null && finalScore >= kktp));
+
     return {
       student: st,
       score,
       hasScore,
-      passed: hasScore && score >= kktp
+      passed,
+      remedialScore,
+      hasRemedialScore,
+      finalScore,
+      passedAfterRemedial
     };
   });
 
   const graded = entries.filter((e) => e.hasScore);
   const tuntas = graded.filter((e) => e.passed);
   const belumTuntas = graded.filter((e) => !e.passed);
+  const tuntasAkhir = graded.filter((e) => e.passedAfterRemedial);
   const belumDinilai = entries.filter((e) => !e.hasScore);
 
   const avg = graded.length
@@ -1115,18 +1145,78 @@ function getAssessmentAnalysis(a) {
   const highest = graded.length ? Math.max(...graded.map((g) => g.score)) : 0;
   const lowest = graded.length ? Math.min(...graded.map((g) => g.score)) : 0;
   const pctTuntas = graded.length ? Math.round((tuntas.length / graded.length) * 100) : 0;
+  const pctTuntasAkhir = graded.length ? Math.round((tuntasAkhir.length / graded.length) * 100) : 0;
 
   return {
     entries,
     graded,
     tuntas,
     belumTuntas,
+    tuntasAkhir,
     belumDinilai,
     avg,
     highest,
     lowest,
     pctTuntas,
+    pctTuntasAkhir,
     kktp
+  };
+}
+
+function getItemAnalysis(a) {
+  const count = Number(a?.itemCount || 0);
+  if (count <= 0) return null;
+
+  const classStudents = getStudentsForAssessment(a);
+  const maxScores = Array.from({ length: count }, (_, i) => Number(a.itemMaxScores?.[i]) || 1);
+  const totalMax = maxScores.reduce((acc, cur) => acc + cur, 0) || count;
+
+  const gradedStudents = classStudents.filter((st) => {
+    const row = a.itemScores?.[st.id];
+    return Array.isArray(row) && row.some((v) => v !== "" && v !== null && v !== undefined && !isNaN(Number(v)));
+  });
+
+  const items = maxScores.map((maxSc, idx) => {
+    let sum = 0;
+    let answered = 0;
+    for (const st of gradedStudents) {
+      const raw = a.itemScores?.[st.id]?.[idx];
+      if (raw !== "" && raw !== null && raw !== undefined && !isNaN(Number(raw))) {
+        sum += Number(raw);
+        answered++;
+      }
+    }
+    const avgScore = answered > 0 ? sum / answered : 0;
+    const pIndex = answered > 0 && maxSc > 0 ? avgScore / maxSc : 0;
+    const pct = Math.round(pIndex * 100);
+
+    let category = "Belum Data";
+    if (answered > 0) {
+      if (pIndex > 0.7) category = "Mudah";
+      else if (pIndex >= 0.3) category = "Sedang";
+      else category = "Sukar";
+    }
+
+    return {
+      number: idx + 1,
+      maxScore: maxSc,
+      answered,
+      avgScore: Number(avgScore.toFixed(2)),
+      pIndex: Number(pIndex.toFixed(2)),
+      pct,
+      category,
+      needsRemedial: answered > 0 && pIndex < 0.6
+    };
+  });
+
+  const weakItems = items.filter((it) => it.needsRemedial);
+  return {
+    count,
+    maxScores,
+    totalMax,
+    gradedCount: gradedStudents.length,
+    items,
+    weakItems
   };
 }
 
@@ -1166,13 +1256,8 @@ function cleanSingleQuestionStem(rawStr) {
     .replace(/\s+/g, " ")
     .trim();
 
-  // Hapus nomor soal di depan (misal: "1.", "1)", "No. 1", "01.")
   s = s.replace(/^(?:nomor|no\.?)?\s*\d{1,2}[\.\)\:\-]\s*/i, "");
-
-  // Potong opsi pilihan ganda (A. ... B. ... C. ... D. ...) jika terbawa dalam satu baris
   s = s.replace(/\s+(?:[A-Da-d][\.\)]\s+.*)$/, "");
-
-  // Hapus simbol kotak centang PG Kompleks (☐, □, [ ], o)
   s = s.replace(/[☐□■▪●•\[\]]+/g, " ").replace(/\s+/g, " ").trim();
 
   return s;
@@ -1212,13 +1297,11 @@ function isAdministrativeInstruction(line) {
 function parseQuestionsFromText(text) {
   if (!text || !text.trim()) return [];
 
-  // 1. Cari batas awal bagian soal (Pilihan Ganda, PG Kompleks, Isian, Uraian/Essay)
   const sectionRegex =
     /(?:^|\n|\s)(?:[I|V|X]{1,4}[\.\)]\s*|[A-D][\.\)]\s*)?(?:soal\s+)?(?:pilihan\s+ganda(?:\s+kompleks?)?|pg\s+kompleks?|menjodohkan|benar[\s\/\-]+salah|isian(?:\s+singkat)?|uraian|essay|esai)\b/i;
   const sectionMatch = text.match(sectionRegex);
   const workingText = sectionMatch ? text.slice(sectionMatch.index) : text;
 
-  // 2. Pecah berdasarkan nomor butir soal (1. , 2. , dst.)
   const rawChunks = workingText
     .replace(/\r/g, "\n")
     .split(/(?:^|\n)\s*\d{1,2}[\.\)]\s+/)
@@ -1227,7 +1310,6 @@ function parseQuestionsFromText(text) {
 
   const validQuestions = [];
   for (const chunk of rawChunks) {
-    // Ambil baris/kalimat inti sebelum opsi jawaban A./B./C./D. atau sub-instruksi bagian lain
     const firstPart = chunk
       .split(/\n\s*(?:[A-Da-d][\.\)]|[I|V|X]{1,4}[\.\)]\s*(?:Pilihan|Isian|Uraian|Essay))/i)[0]
       .trim();
@@ -1235,11 +1317,8 @@ function parseQuestionsFromText(text) {
     const cleaned = cleanSingleQuestionStem(firstPart);
     if (cleaned.length < 15 || cleaned.length > 350) continue;
     if (isAdministrativeInstruction(cleaned)) continue;
-
-    // Pastikan mengandung huruf dan menyerupai kalimat soal atau pernyataan soal
     if (!/[a-zA-Z]{3,}/.test(cleaned)) continue;
 
-    // Rapikan tanda baca akhir
     const finalQ = /[\?\.\!…_]$/.test(cleaned) ? cleaned : cleaned + "?";
     if (!validQuestions.includes(finalQ)) {
       validQuestions.push(finalQ);
@@ -1285,7 +1364,6 @@ function generateEnrichedQuestionBank(a) {
   const keywords = extractTopKeywords(parsedQs.join(" ") || a.paperText || `${subj} ${title}`, 5);
   const topicPhrase = keywords.length ? keywords.slice(0, 3).join(", ") : `${title} (${subj})`;
 
-  // Susun 5 butir Soal Remedial (baku, jelas, bertahap C1-C2)
   const remedialList = [];
   if (parsedQs.length > 0) {
     parsedQs.slice(0, 4).forEach((q, idx) => {
@@ -1307,7 +1385,6 @@ function generateEnrichedQuestionBank(a) {
     }
   }
 
-  // Susun 4 butir Soal Pengayaan (HOTS C4-C6, kontekstual, non-rancu)
   const enrichList = [
     `1. Analisislah keterkaitan antara konsep ${topicPhrase} dengan peristiwa atau permasalahan yang sering ditemui di lingkungan sekitar!`,
     `2. Bandingkan dua contoh penerapan materi ${title} dalam kehidupan sehari-hari, lalu jelaskan manfaat serta dampaknya!`,
@@ -1319,9 +1396,15 @@ function generateEnrichedQuestionBank(a) {
     remedialQ:
       `Petunjuk: Jawablah pertanyaan-pertanyaan berikut dengan jelas dan benar!\n\n` +
       remedialList.join("\n\n"),
+    remedialKey:
+      `Pedoman Penskoran: Setiap butir soal dijawab lengkap dan tepat memperoleh skor maksimal 20 (Total Skor Maksimal = 100).\n` +
+      `Acuan Jawaban: Disesuaikan dengan materi pokok "${title}" (${topicPhrase}) pada buku teks/modul ajar ${subj}.`,
     enrichQ:
       `Petunjuk: Kerjakan soal-soal pengembangan berikut secara sistematis dan lengkap!\n\n` +
       enrichList.join("\n\n"),
+    enrichKey:
+      `Pedoman Penskoran Pengayaan (Rubrik HOTS): Ketepatan analisis konsep (40%), kedalaman contoh & argumentasi (35%), kerapian & sistematika penyajian (25%).\n` +
+      `Acuan Jawaban: Peserta didik mampu mengaitkan konsep ${topicPhrase} dengan konteks nyata secara logis.`,
     extractedCount: parsedQs.length,
     keywords
   };
@@ -1355,6 +1438,9 @@ function render() {
       break;
     case "analisis":
       container.innerHTML = renderAnalysisPage();
+      break;
+    case "rekap":
+      container.innerHTML = renderRekapPage();
       break;
     case "dokumen":
       container.innerHTML = renderDocumentPage();
@@ -1517,7 +1603,6 @@ function renderProfilePage() {
       </div>
 
       <form id="profileForm" class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-5">
-        <!-- Upload Logo Madrasah -->
         <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex flex-col sm:flex-row items-center gap-4">
           <div class="w-20 h-20 rounded-xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
             ${p.logo
@@ -1631,7 +1716,6 @@ function renderMasterPage() {
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <!-- Mata Pelajaran -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-4">
           <h3 class="font-display font-bold text-base text-slate-900 flex items-center gap-2">
             <i data-lucide="book-open" class="w-4 h-4 text-emerald-700"></i>
@@ -1654,7 +1738,6 @@ function renderMasterPage() {
           </div>
         </div>
 
-        <!-- Daftar Kelas -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-4">
           <h3 class="font-display font-bold text-base text-slate-900 flex items-center gap-2">
             <i data-lucide="school" class="w-4 h-4 text-teal-700"></i>
@@ -1749,7 +1832,6 @@ function renderStudentsPage() {
       ` : ""}
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <!-- Tambah Satuan -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-4">
           <h3 class="font-display font-bold text-base text-slate-900">Tambah Siswa Baru</h3>
           <form id="addStudentForm" class="space-y-3.5">
@@ -1775,7 +1857,6 @@ function renderStudentsPage() {
           </form>
         </div>
 
-        <!-- Impor Massal -->
         <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-4">
           <h3 class="font-display font-bold text-base text-slate-900">Impor Massal (Tempel dari Excel / Daftar Nama)</h3>
           <form id="bulkStudentForm" class="space-y-3.5">
@@ -1801,7 +1882,6 @@ function renderStudentsPage() {
         </div>
       </div>
 
-      <!-- Tabel Siswa -->
       <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
         <div class="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div class="font-display font-bold text-base text-slate-900">
@@ -2070,7 +2150,6 @@ function renderAssessmentPage() {
         <p class="text-sm text-slate-500 mt-1">Buat kegiatan asesmen baru, unggah naskah soal (DOCX/PDF/TXT), dan masukkan nilai peserta didik.</p>
       </div>
 
-      <!-- Buat Asesmen Baru -->
       <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6">
         <h3 class="font-display font-bold text-base text-slate-900 mb-4">Buat Kegiatan Asesmen Baru</h3>
         <form id="createAssessmentForm" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5">
@@ -2115,7 +2194,6 @@ function renderAssessmentPage() {
         </form>
       </div>
 
-      <!-- Pilih & Input Nilai -->
       ${db.assessments.length > 0 ? `
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
           <div class="p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/70">
@@ -2131,6 +2209,15 @@ function renderAssessmentPage() {
             </div>
             ${active ? `
               <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="downloadScoreTemplateCsv()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition">
+                  <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                  <span>Template CSV</span>
+                </button>
+                <label class="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-semibold transition">
+                  <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+                  <span>Impor Nilai CSV</span>
+                  <input id="importScoreCsvInput" type="file" accept=".csv,text/csv" class="hidden">
+                </label>
                 <label class="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-semibold transition">
                   <i data-lucide="file-up" class="w-3.5 h-3.5"></i>
                   <span>${active.paperName ? "Ganti Naskah Soal" : "Unggah Naskah Soal"}</span>
@@ -2155,11 +2242,41 @@ function renderAssessmentPage() {
                 </div>
               ` : ""}
 
+              <!-- Pengaturan Mode Input Nilai: Langsung vs Analisis Butir Soal -->
+              <div class="mb-4 p-4 rounded-xl bg-slate-50 border border-slate-200/90 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div class="text-xs text-slate-700 space-y-0.5">
+                  <div class="font-bold text-slate-900 flex items-center gap-1.5">
+                    <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-emerald-700"></i>
+                    <span>Mode Penilaian: ${active.itemCount > 0 ? `Analisis Butir Soal (${active.itemCount} Butir)` : "Input Nilai Akhir Langsung"}</span>
+                  </div>
+                  <p class="text-slate-500">
+                    ${active.itemCount > 0
+                      ? "Skor setiap butir soal otomatis dikonversi ke skala 0–100 dan dianalisis tingkat kesukarannya."
+                      : "Aktifkan mode butir soal jika ingin mencatat skor per nomor soal & menganalisis tingkat kesukaran soal."}
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  ${active.itemCount > 0 ? `
+                    <button type="button" onclick="configureItemMode(0)" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-semibold transition">
+                      Kembali ke Nilai Langsung
+                    </button>
+                  ` : `
+                    <div class="flex items-center gap-1.5">
+                      <input id="itemCountSetupInput" type="number" min="2" max="40" value="10" class="w-16 px-2 py-1.5 border border-slate-300 rounded-lg text-xs text-center font-semibold bg-white">
+                      <button type="button" onclick="configureItemMode(Number(document.getElementById('itemCountSetupInput').value || 10))"
+                        class="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition">
+                        Aktifkan Mode Butir Soal
+                      </button>
+                    </div>
+                  `}
+                </div>
+              </div>
+
               ${classStudents.length === 0 ? `
                 <div class="p-8 text-center text-slate-500 text-sm bg-slate-50 rounded-xl border border-dashed border-slate-300">
                   Belum ada peserta didik pada <strong>Kelas ${esc(active.class)}</strong>. Silakan tambahkan siswa di menu <strong>Data Siswa</strong> terlebih dahulu.
                 </div>
-              ` : `
+              ` : active.itemCount > 0 ? renderItemScoreMatrix(active, classStudents) : `
                 <form id="saveScoresForm" class="space-y-4">
                   <div class="overflow-x-auto border border-slate-200 rounded-xl">
                     <table class="w-full text-sm text-left">
@@ -2183,10 +2300,10 @@ function renderAssessmentPage() {
                               <td class="px-4 py-2.5 font-mono text-xs text-slate-600">${esc(st.nisn || "—")}</td>
                               <td class="px-4 py-2.5 font-medium text-slate-900">${esc(st.name)}</td>
                               <td class="px-4 py-2.5 text-center">
-                                <input type="number" step="0.1" min="0" max="100" name="score_${st.id}" value="${esc(val)}"
+                                <input type="number" step="0.1" min="0" max="100" name="score_${st.id}" data-student-id="${st.id}" value="${esc(val)}"
                                   class="score-input w-24 px-2.5 py-1.5 border border-slate-300 rounded-lg text-center font-semibold text-slate-900 focus:ring-2 focus:ring-emerald-600 outline-none">
                               </td>
-                              <td class="px-4 py-2.5 text-center">
+                              <td class="px-4 py-2.5 text-center status-cell" data-status-for="${st.id}">
                                 ${!hasVal
                                   ? `<span class="text-xs text-slate-400">Belum dinilai</span>`
                                   : passed
@@ -2201,7 +2318,7 @@ function renderAssessmentPage() {
                     </table>
                   </div>
                   <div class="flex flex-wrap justify-between items-center gap-3 pt-2">
-                    <span class="text-xs text-slate-500">Tip: Tekan tombol <kbd class="px-1.5 py-0.5 bg-slate-100 rounded border">Tab</kbd> untuk berpindah cepat antar kolom nilai.</span>
+                    <span class="text-xs text-slate-500">Auto-save aktif setiap berpindah kolom (<kbd class="px-1.5 py-0.5 bg-slate-100 rounded border">Tab</kbd>). Gunakan <strong>Template CSV</strong> untuk pengisian massal dari Excel.</span>
                     <div class="flex gap-2">
                       <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-sm shadow-xs transition flex items-center gap-2">
                         <i data-lucide="save" class="w-4 h-4"></i>
@@ -2222,6 +2339,251 @@ function renderAssessmentPage() {
   `;
 }
 
+function renderItemScoreMatrix(active, classStudents) {
+  const count = Number(active.itemCount) || 0;
+  const maxScores = Array.from({ length: count }, (_, i) => Number(active.itemMaxScores?.[i]) || 1);
+  const totalMax = maxScores.reduce((acc, cur) => acc + cur, 0) || count;
+
+  return `
+    <div class="space-y-4">
+      <div class="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs font-bold text-amber-950">Bobot Skor Maksimal Per Butir Soal (Total Skor Maks = ${totalMax}):</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="setUniformItemMaxScore(1)" class="px-2.5 py-1 rounded-md bg-white border border-amber-300 text-[11px] font-semibold text-amber-900 hover:bg-amber-100">Set Semua Bobot = 1 (PG)</button>
+            <button type="button" onclick="setUniformItemMaxScore(2)" class="px-2.5 py-1 rounded-md bg-white border border-amber-300 text-[11px] font-semibold text-amber-900 hover:bg-amber-100">Set Semua Bobot = 2</button>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${maxScores.map((mx, idx) => `
+            <label class="flex flex-col items-center bg-white border border-amber-200 rounded-lg px-2 py-1 text-[10px] font-semibold text-slate-600">
+              <span>No.${idx + 1}</span>
+              <input type="number" min="1" max="100" step="0.5" data-item-idx="${idx}" value="${mx}"
+                class="item-max-input w-11 mt-0.5 text-center border border-slate-300 rounded text-xs font-bold text-slate-900">
+            </label>
+          `).join("")}
+        </div>
+      </div>
+
+      <div class="overflow-x-auto border border-slate-200 rounded-xl">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 text-slate-600 uppercase font-semibold border-b border-slate-200">
+            <tr>
+              <th class="px-3 py-2.5 w-10 sticky left-0 bg-slate-50 z-10">No</th>
+              <th class="px-3 py-2.5 min-w-[160px] sticky left-10 bg-slate-50 z-10 border-r border-slate-200">Nama Peserta Didik</th>
+              ${maxScores.map((mx, idx) => `
+                <th class="px-1.5 py-2.5 text-center min-w-[48px]">
+                  <div>S${idx + 1}</div>
+                  <div class="text-[9px] font-normal text-slate-400">(${mx})</div>
+                </th>
+              `).join("")}
+              <th class="px-3 py-2.5 text-center bg-emerald-50 text-emerald-900 min-w-[76px]">Nilai (0-100)</th>
+              <th class="px-3 py-2.5 text-center min-w-[90px]">Status</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${classStudents.map((st, idx) => {
+              const row = active.itemScores?.[st.id] || [];
+              const finalVal = active.scores?.[st.id];
+              const hasVal = finalVal !== undefined && finalVal !== "" && !isNaN(Number(finalVal));
+              const passed = hasVal && Number(finalVal) >= Number(active.kktp);
+              return `
+                <tr class="hover:bg-slate-50/80">
+                  <td class="px-3 py-2 text-slate-500 sticky left-0 bg-white">${idx + 1}</td>
+                  <td class="px-3 py-2 font-medium text-slate-900 sticky left-10 bg-white border-r border-slate-200 truncate max-w-[180px]">${esc(st.name)}</td>
+                  ${maxScores.map((mx, qIdx) => {
+                    const cellVal = row[qIdx] ?? "";
+                    return `
+                      <td class="px-1 py-1.5 text-center">
+                        <input type="number" step="0.5" min="0" max="${mx}" data-student-id="${st.id}" data-q-idx="${qIdx}" value="${esc(cellVal)}"
+                          class="item-cell-input w-11 px-1 py-1 border border-slate-300 rounded text-center font-semibold text-slate-900 focus:ring-2 focus:ring-emerald-600 outline-none">
+                      </td>
+                    `;
+                  }).join("")}
+                  <td class="px-3 py-2 text-center font-bold bg-emerald-50/40 text-slate-900 item-total-cell" data-total-for="${st.id}">
+                    ${hasVal ? finalVal : "-"}
+                  </td>
+                  <td class="px-3 py-2 text-center status-cell" data-status-for="${st.id}">
+                    ${!hasVal
+                      ? `<span class="text-[11px] text-slate-400">-</span>`
+                      : passed
+                        ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700">Tuntas</span>`
+                        : `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700">Remedial</span>`
+                    }
+                  </td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="flex flex-wrap justify-between items-center gap-3 pt-1">
+        <span class="text-xs text-slate-500">Auto-save aktif. Setiap skor butir soal otomatis dihitung menjadi nilai skala 0–100.</span>
+        <button type="button" onclick="navigate('analisis')" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs transition">
+          Lihat Hasil Analisis Butir Soal &rarr;
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function configureItemMode(newCount) {
+  const active = db.assessments.find((x) => x.id === selectedAssessmentId);
+  if (!active) return;
+  const count = Math.min(40, Math.max(0, Math.floor(Number(newCount) || 0)));
+  active.itemCount = count;
+  if (count > 0) {
+    active.itemMaxScores = Array.from({ length: count }, (_, i) => Number(active.itemMaxScores?.[i]) || 1);
+    if (!active.itemScores || typeof active.itemScores !== "object") {
+      active.itemScores = {};
+    }
+    recalculateAllScoresFromItems(active);
+    showToast(`Mode Analisis Butir Soal aktif (${count} butir soal).`);
+  } else {
+    showToast("Beralih ke mode Input Nilai Akhir Langsung.");
+  }
+  saveDatabase();
+  render();
+}
+
+function setUniformItemMaxScore(val) {
+  const active = db.assessments.find((x) => x.id === selectedAssessmentId);
+  if (!active || !active.itemCount) return;
+  active.itemMaxScores = Array.from({ length: active.itemCount }, () => Number(val) || 1);
+  recalculateAllScoresFromItems(active);
+  saveDatabase();
+  showToast(`Bobot seluruh butir soal diatur menjadi ${val}.`);
+  render();
+}
+
+function recalculateStudentScoreFromItems(active, studentId) {
+  const count = Number(active.itemCount || 0);
+  if (count <= 0) return null;
+  const maxScores = Array.from({ length: count }, (_, i) => Number(active.itemMaxScores?.[i]) || 1);
+  const totalMax = maxScores.reduce((acc, cur) => acc + cur, 0) || count;
+  const row = active.itemScores?.[studentId] || [];
+
+  let hasAny = false;
+  let earned = 0;
+  for (let i = 0; i < count; i++) {
+    const raw = row[i];
+    if (raw !== "" && raw !== null && raw !== undefined && !isNaN(Number(raw))) {
+      hasAny = true;
+      earned += Math.min(maxScores[i], Math.max(0, Number(raw)));
+    }
+  }
+
+  if (!hasAny) {
+    delete active.scores[studentId];
+    return null;
+  }
+  const scaled = Number(((earned / totalMax) * 100).toFixed(1));
+  active.scores[studentId] = scaled;
+  return scaled;
+}
+
+function recalculateAllScoresFromItems(active) {
+  const students = getStudentsForAssessment(active);
+  for (const st of students) {
+    recalculateStudentScoreFromItems(active, st.id);
+  }
+}
+
+function downloadScoreTemplateCsv() {
+  const active = db.assessments.find((x) => x.id === selectedAssessmentId);
+  if (!active) return;
+  const students = getStudentsForAssessment(active);
+  if (!students.length) {
+    showToast("Belum ada siswa di kelas ini untuk dibuatkan template.", "error");
+    return;
+  }
+  const rows = [
+    ["No", "NISN", "Nama Peserta Didik", "Nilai"],
+    ...students.map((st, i) => [
+      i + 1,
+      st.nisn || "",
+      `"${String(st.name || "").replace(/"/g, '""')}"`,
+      active.scores?.[st.id] ?? ""
+    ])
+  ];
+  const csvContent = "\ufeff" + rows.map((r) => r.join(",")).join("\r\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `Template_Nilai_${active.subject}_Kelas_${active.class}.csv`.replace(/\s+/g, "_");
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  showToast("Template nilai CSV berhasil diunduh.");
+}
+
+function handleScoreCsvImport(file) {
+  const active = db.assessments.find((x) => x.id === selectedAssessmentId);
+  if (!active) return;
+  const students = getStudentsForAssessment(active);
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    const text = String(ev.target.result || "");
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) {
+      showToast("File CSV kosong atau tidak sesuai format.", "error");
+      return;
+    }
+    const sep = lines[0].includes(";") ? ";" : ",";
+    let updatedCount = 0;
+
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i]
+        .split(sep)
+        .map((c) => c.replace(/^"|"$/g, "").trim());
+      if (cols.length < 3) continue;
+
+      const nisnCol = cols[1] || "";
+      const nameCol = (cols[2] || "").toLowerCase();
+      const scoreRaw = cols[cols.length - 1];
+      if (scoreRaw === "" || isNaN(Number(scoreRaw))) continue;
+
+      const val = Math.min(100, Math.max(0, Number(scoreRaw)));
+      const matchedStudent =
+        (nisnCol && students.find((s) => s.nisn && s.nisn.trim() === nisnCol)) ||
+        students.find((s) => s.name.trim().toLowerCase() === nameCol);
+
+      if (matchedStudent) {
+        active.scores[matchedStudent.id] = val;
+        updatedCount++;
+      }
+    }
+
+    saveDatabase();
+    showToast(`Berhasil mengimpor ${updatedCount} nilai siswa dari CSV!`);
+    render();
+  };
+  reader.readAsText(file);
+}
+
+function saveRemedialScoresOnly() {
+  const active = db.assessments.find((x) => x.id === selectedAssessmentId);
+  if (!active) return;
+  if (!active.remedialScores || typeof active.remedialScores !== "object") {
+    active.remedialScores = {};
+  }
+  document.querySelectorAll(".remedial-score-input").forEach((inp) => {
+    const stId = inp.dataset.studentId;
+    const raw = String(inp.value ?? "").trim();
+    if (raw === "" || isNaN(Number(raw))) {
+      delete active.remedialScores[stId];
+    } else {
+      active.remedialScores[stId] = Math.min(100, Math.max(0, Number(raw)));
+    }
+  });
+  saveDatabase();
+  showToast("Nilai hasil remedial berhasil disimpan!");
+  render();
+}
+
 function renderAnalysisPage() {
   if (!selectedAssessmentId && db.assessments.length > 0) {
     selectedAssessmentId = db.assessments[db.assessments.length - 1].id;
@@ -2239,25 +2601,32 @@ function renderAnalysisPage() {
   }
 
   const st = getAssessmentAnalysis(active);
+  const itemAnalysis = getItemAnalysis(active);
   const autoBank = generateEnrichedQuestionBank(active);
+  const weakNote =
+    itemAnalysis && itemAnalysis.weakItems.length > 0
+      ? ` (fokus khusus pada butir soal nomor ${itemAnalysis.weakItems.map((w) => w.number).join(", ")})`
+      : "";
   const remedialTextVal =
     active.remedialText ||
-    `Pemberian pembelajaran ulang dengan metode bimbingan individu/kelompok kecil pada indikator yang belum tuntas, dilanjutkan dengan latihan soal terbimbing dan tes ulang untuk mencapai KKTP (${st.kktp}).`;
+    `Pemberian pembelajaran ulang dengan metode bimbingan individu/kelompok kecil pada indikator yang belum tuntas${weakNote}, dilanjutkan dengan latihan soal terbimbing dan tes ulang untuk mencapai KKTP (${st.kktp}).`;
   const enrichTextVal =
     active.enrichText ||
     `Pemberian tugas pengembangan (HOTS), eksplorasi materi lanjutan, serta tutor sebaya bagi peserta didik yang telah melampaui KKTP (${st.kktp}).`;
   const remedialQVal = active.remedialQ || autoBank.remedialQ;
+  const remedialKeyVal = active.remedialKey || autoBank.remedialKey;
   const enrichQVal = active.enrichQ || autoBank.enrichQ;
+  const enrichKeyVal = active.enrichKey || autoBank.enrichKey;
   const reflectionVal =
     active.reflection ||
-    `Secara umum ${st.pctTuntas}% peserta didik telah mencapai KKTP (${st.kktp}). Pembelajaran berjalan kondusif, namun perlu penguatan pada materi inti bagi ${st.belumTuntas.length} siswa yang mengikuti program remedial.`;
+    `Secara umum ${st.pctTuntas}% peserta didik telah mencapai KKTP (${st.kktp}), dan setelah pelaksanaan remedial ketuntasan akhir meningkat menjadi ${st.pctTuntasAkhir}%.`;
 
   return `
     <div class="space-y-6">
       <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 class="font-display text-2xl font-bold text-slate-900">Analisis Hasil &amp; Program Tindak Lanjut</h1>
-          <p class="text-sm text-slate-500 mt-1">Rekapitulasi ketuntasan belajar, penyusunan soal remedial &amp; pengayaan siap cetak.</p>
+          <p class="text-sm text-slate-500 mt-1">Rekapitulasi ketuntasan belajar, input nilai hasil remedial, dan penyusunan soal siap cetak.</p>
         </div>
         <select id="selectAnalysisAssessment" class="px-3.5 py-2 border border-slate-300 rounded-xl text-sm font-semibold bg-white text-slate-900 focus:ring-2 focus:ring-emerald-600 outline-none">
           ${db.assessments.map((a) => `
@@ -2268,31 +2637,140 @@ function renderAnalysisPage() {
         </select>
       </div>
 
-      <!-- Ringkasan Statistik -->
       <div class="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
         <div class="bg-white p-4 rounded-2xl border border-slate-200/80">
           <div class="text-xs text-slate-500 font-semibold">Rata-Rata Kelas</div>
           <div class="font-display text-2xl font-bold text-slate-900 mt-1">${st.avg}</div>
         </div>
         <div class="bg-white p-4 rounded-2xl border border-slate-200/80">
-          <div class="text-xs text-slate-500 font-semibold">Nilai Tertinggi / Terendah</div>
+          <div class="text-xs text-slate-500 font-semibold">Tertinggi / Terendah</div>
           <div class="font-display text-2xl font-bold text-slate-900 mt-1">${st.highest} <span class="text-sm font-normal text-slate-400">/ ${st.lowest}</span></div>
         </div>
         <div class="bg-white p-4 rounded-2xl border border-slate-200/80">
-          <div class="text-xs text-emerald-700 font-semibold">Tuntas (Pengayaan)</div>
+          <div class="text-xs text-emerald-700 font-semibold">Tuntas Awal (Pengayaan)</div>
           <div class="font-display text-2xl font-bold text-emerald-700 mt-1">${st.tuntas.length} <span class="text-xs font-medium">siswa (${st.pctTuntas}%)</span></div>
         </div>
         <div class="bg-white p-4 rounded-2xl border border-slate-200/80">
-          <div class="text-xs text-rose-700 font-semibold">Belum Tuntas (Remedial)</div>
+          <div class="text-xs text-rose-700 font-semibold">Peserta Remedial</div>
           <div class="font-display text-2xl font-bold text-rose-700 mt-1">${st.belumTuntas.length} <span class="text-xs font-medium">siswa</span></div>
         </div>
         <div class="bg-white p-4 rounded-2xl border border-slate-200/80">
-          <div class="text-xs text-slate-500 font-semibold">KKTP Acuan</div>
-          <div class="font-display text-2xl font-bold text-amber-600 mt-1">${st.kktp}</div>
+          <div class="text-xs text-sky-700 font-semibold">Ketuntasan Akhir</div>
+          <div class="font-display text-2xl font-bold text-sky-700 mt-1">${st.pctTuntasAkhir}% <span class="text-xs font-normal text-slate-500">(KKTP ${st.kktp})</span></div>
         </div>
       </div>
 
-      <!-- Sinkronisasi Naskah Soal -->
+      ${itemAnalysis ? `
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+          <div class="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 class="font-display font-bold text-base text-slate-900 flex items-center gap-2">
+                <i data-lucide="list-checks" class="w-4 h-4 text-emerald-700"></i>
+                <span>Analisis Tingkat Kesukaran Butir Soal (${itemAnalysis.count} Butir)</span>
+              </h3>
+              <p class="text-xs text-slate-500 mt-0.5">
+                ${itemAnalysis.weakItems.length > 0
+                  ? `Butir soal dengan tingkat penguasaan rendah (<60%): <strong class="text-rose-700">Soal No. ${itemAnalysis.weakItems.map((w) => w.number).join(", ")}</strong>.`
+                  : "Seluruh butir soal memiliki tingkat penguasaan klasikal yang baik (≥60%)."}
+              </p>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-50 text-slate-600 uppercase font-semibold border-b border-slate-200">
+                <tr>
+                  <th class="px-4 py-2.5 text-center">No. Soal</th>
+                  <th class="px-4 py-2.5 text-center">Skor Maks</th>
+                  <th class="px-4 py-2.5 text-center">Rata-Rata Skor</th>
+                  <th class="px-4 py-2.5 text-center">Indeks Kesukaran (P)</th>
+                  <th class="px-4 py-2.5 text-center">Penguasaan (%)</th>
+                  <th class="px-4 py-2.5 text-center">Kategori Soal</th>
+                  <th class="px-4 py-2.5">Rekomendasi Tindak Lanjut</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${itemAnalysis.items.map((it) => `
+                  <tr class="hover:bg-slate-50/80 ${it.needsRemedial ? "bg-rose-50/40" : ""}">
+                    <td class="px-4 py-2 text-center font-bold text-slate-900">Soal ${it.number}</td>
+                    <td class="px-4 py-2 text-center text-slate-600">${it.maxScore}</td>
+                    <td class="px-4 py-2 text-center font-medium">${it.avgScore}</td>
+                    <td class="px-4 py-2 text-center font-mono">${it.pIndex}</td>
+                    <td class="px-4 py-2 text-center font-bold">${it.pct}%</td>
+                    <td class="px-4 py-2 text-center">
+                      <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                        it.category === "Sukar"
+                          ? "bg-rose-100 text-rose-800"
+                          : it.category === "Sedang"
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-emerald-100 text-emerald-800"
+                      }">${it.category}</span>
+                    </td>
+                    <td class="px-4 py-2 text-slate-600">
+                      ${it.needsRemedial ? "Perlu penguatan konsep & latihan soal remedial" : "Sudah dikuasai dengan baik"}
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+
+      ${st.belumTuntas.length > 0 ? `
+        <div class="bg-white rounded-2xl border border-rose-200/90 shadow-2xs overflow-hidden">
+          <div class="p-5 border-b border-rose-100 bg-rose-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 class="font-display font-bold text-base text-rose-950 flex items-center gap-2">
+                <i data-lucide="clipboard-check" class="w-4 h-4 text-rose-700"></i>
+                <span>Pencatatan Nilai Hasil Remedial (${st.belumTuntas.length} Siswa)</span>
+              </h3>
+              <p class="text-xs text-rose-800 mt-0.5">Sesuai ketentuan kurikulum, jika nilai remedial mencapai/melampaui KKTP (${st.kktp}), maka <strong>Nilai Akhir</strong> otomatis disesuaikan menjadi <strong>${st.kktp}</strong>.</p>
+            </div>
+            <button type="button" onclick="saveRemedialScoresOnly()" class="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold transition flex items-center gap-1.5 shrink-0 shadow-2xs">
+              <i data-lucide="save" class="w-3.5 h-3.5"></i>
+              <span>Simpan Nilai Remedial</span>
+            </button>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+              <thead class="bg-slate-50 text-slate-600 text-xs uppercase font-semibold border-b border-slate-200">
+                <tr>
+                  <th class="px-4 py-2.5 w-12">No</th>
+                  <th class="px-4 py-2.5">Nama Peserta Didik</th>
+                  <th class="px-4 py-2.5 text-center">Nilai Awal</th>
+                  <th class="px-4 py-2.5 text-center w-36">Nilai Remedial</th>
+                  <th class="px-4 py-2.5 text-center">Nilai Akhir</th>
+                  <th class="px-4 py-2.5 text-center">Status Akhir</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${st.belumTuntas.map((item, idx) => `
+                  <tr class="hover:bg-slate-50/80">
+                    <td class="px-4 py-2.5 text-slate-500">${idx + 1}</td>
+                    <td class="px-4 py-2.5 font-medium text-slate-900">${esc(item.student.name)}</td>
+                    <td class="px-4 py-2.5 text-center font-semibold text-rose-700">${item.score}</td>
+                    <td class="px-4 py-2.5 text-center">
+                      <input type="number" step="0.1" min="0" max="100" data-student-id="${item.student.id}"
+                        value="${item.hasRemedialScore ? esc(item.remedialScore) : ""}" placeholder="0-100"
+                        class="remedial-score-input w-24 px-2.5 py-1 border border-slate-300 rounded-lg text-center font-semibold text-slate-900 focus:ring-2 focus:ring-rose-600 outline-none">
+                    </td>
+                    <td class="px-4 py-2.5 text-center font-bold text-slate-900">${item.finalScore}</td>
+                    <td class="px-4 py-2.5 text-center">
+                      ${!item.hasRemedialScore
+                        ? `<span class="text-xs text-slate-400">Belum tes ulang</span>`
+                        : item.passedAfterRemedial
+                          ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700">Tuntas Remedial</span>`
+                          : `<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700">Perlu Bimbingan Lanjut</span>`
+                      }
+                    </td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+
       <div class="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="text-xs text-emerald-950 space-y-0.5">
           <div class="font-bold flex items-center gap-1.5">
@@ -2319,10 +2797,8 @@ function renderAnalysisPage() {
         </div>
       </div>
 
-      <!-- Form Program Remedial, Pengayaan & Soal Terpisah -->
       <form id="programFollowUpForm" class="space-y-6">
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <!-- Program & Soal Remedial -->
           <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-4">
             <div class="flex items-center justify-between gap-2">
               <h3 class="font-display font-bold text-base text-rose-800 flex items-center gap-2">
@@ -2341,7 +2817,11 @@ function renderAnalysisPage() {
             </div>
             <div>
               <label class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">Naskah Butir Soal Remedial (Siap Cetak)</label>
-              <textarea name="remedialQ" rows="8" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm leading-relaxed focus:ring-2 focus:ring-emerald-600 outline-none">${esc(remedialQVal)}</textarea>
+              <textarea name="remedialQ" rows="7" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm leading-relaxed focus:ring-2 focus:ring-emerald-600 outline-none">${esc(remedialQVal)}</textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">Kunci Jawaban &amp; Pedoman Penskoran Remedial (Pegangan Guru)</label>
+              <textarea name="remedialKey" rows="3" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs leading-relaxed bg-rose-50/30 focus:ring-2 focus:ring-rose-600 outline-none">${esc(remedialKeyVal)}</textarea>
             </div>
             <div class="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl">
               <strong>Sasaran Peserta Remedial (${st.belumTuntas.length} siswa):</strong>
@@ -2349,7 +2829,6 @@ function renderAnalysisPage() {
             </div>
           </div>
 
-          <!-- Program & Soal Pengayaan -->
           <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-4">
             <div class="flex items-center justify-between gap-2">
               <h3 class="font-display font-bold text-base text-emerald-800 flex items-center gap-2">
@@ -2368,7 +2847,11 @@ function renderAnalysisPage() {
             </div>
             <div>
               <label class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">Naskah Butir Soal Pengayaan (Siap Cetak)</label>
-              <textarea name="enrichQ" rows="8" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm leading-relaxed focus:ring-2 focus:ring-emerald-600 outline-none">${esc(enrichQVal)}</textarea>
+              <textarea name="enrichQ" rows="7" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm leading-relaxed focus:ring-2 focus:ring-emerald-600 outline-none">${esc(enrichQVal)}</textarea>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1">Kunci Jawaban &amp; Rubrik Penskoran Pengayaan (Pegangan Guru)</label>
+              <textarea name="enrichKey" rows="3" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs leading-relaxed bg-emerald-50/30 focus:ring-2 focus:ring-emerald-600 outline-none">${esc(enrichKeyVal)}</textarea>
             </div>
             <div class="text-xs text-slate-500 bg-slate-50 p-3 rounded-xl">
               <strong>Sasaran Peserta Pengayaan (${st.tuntas.length} siswa):</strong>
@@ -2377,7 +2860,6 @@ function renderAnalysisPage() {
           </div>
         </div>
 
-        <!-- Refleksi Guru -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-3">
           <h3 class="font-display font-bold text-base text-slate-900">Catatan Refleksi &amp; Evaluasi Pembelajaran Guru</h3>
           <textarea name="reflection" rows="3" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-emerald-600 outline-none">${esc(reflectionVal)}</textarea>
@@ -2411,7 +2893,9 @@ function regenerateQuestionsFromPaper() {
   if (!active) return;
   const generated = generateEnrichedQuestionBank(active);
   active.remedialQ = generated.remedialQ;
+  active.remedialKey = generated.remedialKey;
   active.enrichQ = generated.enrichQ;
+  active.enrichKey = generated.enrichKey;
   saveDatabase();
   showToast(
     generated.extractedCount > 0
@@ -2421,7 +2905,344 @@ function regenerateQuestionsFromPaper() {
   render();
 }
 
+// ==========================================
+// TAHAP 2: REKAP LINTAS ASESMEN & GRAFIK
+// ==========================================
+function getRekapData(filterClass, filterSubject) {
+  const targetNorm = normalizeClassName(filterClass);
+  const students = db.students.filter((s) => {
+    const sClass = String(s.class ?? "").trim();
+    return sClass === filterClass || normalizeClassName(sClass) === targetNorm;
+  });
+
+  const matchingAssessments = db.assessments.filter((a) => {
+    const aNorm = normalizeClassName(a.class);
+    const sameClass = a.class === filterClass || aNorm === targetNorm;
+    const sameSubject = !filterSubject || a.subject === filterSubject;
+    return sameClass && sameSubject;
+  });
+
+  const assessmentStats = matchingAssessments.map((a) => ({
+    assessment: a,
+    analysis: getAssessmentAnalysis(a)
+  }));
+
+  const studentRows = students.map((st) => {
+    const scoresPerAssessment = matchingAssessments.map((a) => {
+      const analysis = getAssessmentAnalysis(a);
+      const entry = analysis.entries.find((e) => e.student.id === st.id);
+      return entry && entry.hasScore ? entry.finalScore : null;
+    });
+
+    const validScores = scoresPerAssessment.filter((v) => v !== null && !isNaN(v));
+    const avgScore = validScores.length
+      ? Number((validScores.reduce((acc, cur) => acc + cur, 0) / validScores.length).toFixed(1))
+      : null;
+
+    const avgKktp = matchingAssessments.length
+      ? matchingAssessments.reduce((acc, a) => acc + (Number(a.kktp) || 75), 0) / matchingAssessments.length
+      : 75;
+
+    return {
+      student: st,
+      scoresPerAssessment,
+      avgScore,
+      passedOverall: avgScore !== null && avgScore >= avgKktp
+    };
+  });
+
+  return {
+    students,
+    matchingAssessments,
+    assessmentStats,
+    studentRows
+  };
+}
+
+function renderRekapPage() {
+  if (!rekapFilterClass && db.classes.length > 0) {
+    rekapFilterClass = db.assessments[0]?.class || db.classes[0];
+  }
+  if (!rekapFilterSubject && db.subjects.length > 0) {
+    rekapFilterSubject = db.assessments[0]?.subject || db.subjects[0];
+  }
+
+  const rekap = getRekapData(rekapFilterClass, rekapFilterSubject);
+  const gradedRows = rekap.studentRows.filter((r) => r.avgScore !== null);
+  const classAvg = gradedRows.length
+    ? (gradedRows.reduce((acc, r) => acc + r.avgScore, 0) / gradedRows.length).toFixed(1)
+    : "0.0";
+  const passedCount = gradedRows.filter((r) => r.passedOverall).length;
+  const pctPassed = gradedRows.length ? Math.round((passedCount / gradedRows.length) * 100) : 0;
+
+  return `
+    <div class="space-y-6">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <h1 class="font-display text-2xl font-bold text-slate-900">Rekap Lintas Asesmen &amp; Grafik</h1>
+          <p class="text-sm text-slate-500 mt-1">Leger nilai gabungan seluruh asesmen (menggunakan nilai akhir setelah remedial) dan grafik perkembangan kelas.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <select id="rekapClassSelect" class="px-3.5 py-2 border border-slate-300 rounded-xl text-xs font-semibold bg-white text-slate-900 focus:ring-2 focus:ring-emerald-600 outline-none">
+            ${db.classes.map((c) => `<option value="${esc(c)}" ${rekapFilterClass === c ? "selected" : ""}>Kelas ${esc(c)}</option>`).join("")}
+          </select>
+          <select id="rekapSubjectSelect" class="px-3.5 py-2 border border-slate-300 rounded-xl text-xs font-semibold bg-white text-slate-900 focus:ring-2 focus:ring-emerald-600 outline-none">
+            ${db.subjects.map((sub) => `<option value="${esc(sub)}" ${rekapFilterSubject === sub ? "selected" : ""}>${esc(sub)}</option>`).join("")}
+          </select>
+          ${rekap.matchingAssessments.length > 0 ? `
+            <button type="button" onclick="exportRekapCsv()" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition flex items-center gap-1.5">
+              <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5"></i>
+              <span>Ekspor Leger CSV</span>
+            </button>
+            <button type="button" onclick="printRekapLeger()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold transition flex items-center gap-1.5">
+              <i data-lucide="printer" class="w-3.5 h-3.5"></i>
+              <span>Cetak Leger</span>
+            </button>
+          ` : ""}
+        </div>
+      </div>
+
+      ${rekap.matchingAssessments.length === 0 ? `
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-10 text-center space-y-2">
+          <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+            <i data-lucide="bar-chart-2" class="w-6 h-6"></i>
+          </div>
+          <h3 class="font-display font-bold text-base text-slate-800">Belum Ada Data Asesmen pada Filter Ini</h3>
+          <p class="text-xs text-slate-500">Pilih kombinasi Kelas dan Mata Pelajaran lain yang sudah memiliki data asesmen.</p>
+        </div>
+      ` : `
+        <!-- Ringkasan Rekap Semester -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div class="bg-white p-4 rounded-2xl border border-slate-200/80">
+            <div class="text-xs font-semibold text-slate-500">Jumlah Kegiatan Asesmen</div>
+            <div class="font-display text-2xl font-bold text-slate-900 mt-1">${rekap.matchingAssessments.length} <span class="text-xs font-normal text-slate-500">asesmen</span></div>
+          </div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-200/80">
+            <div class="text-xs font-semibold text-slate-500">Rata-Rata Leger Kelas</div>
+            <div class="font-display text-2xl font-bold text-emerald-700 mt-1">${classAvg}</div>
+          </div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-200/80">
+            <div class="text-xs font-semibold text-slate-500">Ketuntasan Kumulatif</div>
+            <div class="font-display text-2xl font-bold text-sky-700 mt-1">${pctPassed}% <span class="text-xs font-normal text-slate-500">(${passedCount}/${gradedRows.length} siswa)</span></div>
+          </div>
+        </div>
+
+        <!-- Grafik Batang Ketuntasan & Rata-Rata Per Asesmen -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-6 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 class="font-display font-bold text-base text-slate-900">Grafik Perkembangan Ketuntasan &amp; Rata-Rata Nilai</h3>
+              <p class="text-xs text-slate-500">Perbandingan persentase ketuntasan awal vs setelah remedial pada setiap asesmen.</p>
+            </div>
+            <div class="flex items-center gap-4 text-xs">
+              <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-xs bg-emerald-600 inline-block"></span> Tuntas Awal (%)</span>
+              <span class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-xs bg-sky-500 inline-block"></span> Tuntas Akhir (%)</span>
+            </div>
+          </div>
+
+          <div class="space-y-4 pt-2">
+            ${rekap.assessmentStats.map(({ assessment, analysis }) => `
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between text-xs">
+                  <span class="font-semibold text-slate-800 truncate pr-3">${esc(assessment.title)} <span class="text-slate-400 font-normal">(${esc(assessment.date)})</span></span>
+                  <span class="font-mono text-slate-600 shrink-0">Rata-rata: <b>${analysis.avg}</b> • Tuntas: <b>${analysis.pctTuntas}%</b> → <b>${analysis.pctTuntasAkhir}%</b></span>
+                </div>
+                <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden flex">
+                  <div class="bg-emerald-600 h-full transition-all" style="width: ${analysis.pctTuntas}%" title="Tuntas Awal: ${analysis.pctTuntas}%"></div>
+                  <div class="bg-sky-500 h-full transition-all" style="width: ${Math.max(0, analysis.pctTuntasAkhir - analysis.pctTuntas)}%" title="Tambahan Tuntas Remedial: ${Math.max(0, analysis.pctTuntasAkhir - analysis.pctTuntas)}%"></div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+
+        <!-- Tabel Leger Nilai Lintas Asesmen -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+          <div class="p-5 border-b border-slate-100">
+            <h3 class="font-display font-bold text-base text-slate-900">Leger Rekapitulasi Nilai — ${esc(rekapFilterSubject)} (Kelas ${esc(rekapFilterClass)})</h3>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm text-left">
+              <thead class="bg-slate-50 text-slate-600 text-xs uppercase font-semibold border-b border-slate-200">
+                <tr>
+                  <th class="px-4 py-3 w-12">No</th>
+                  <th class="px-4 py-3">NISN</th>
+                  <th class="px-4 py-3 min-w-[180px]">Nama Peserta Didik</th>
+                  ${rekap.matchingAssessments.map((a, i) => `
+                    <th class="px-3 py-3 text-center min-w-[90px]" title="${esc(a.title)}">
+                      <div>Asesmen ${i + 1}</div>
+                      <div class="text-[10px] font-normal text-slate-400 truncate max-w-[100px] mx-auto">${esc(a.title)}</div>
+                    </th>
+                  `).join("")}
+                  <th class="px-4 py-3 text-center bg-emerald-50/70 text-emerald-900">Rata-Rata</th>
+                  <th class="px-4 py-3 text-center">Status</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${rekap.studentRows.map((row, idx) => `
+                  <tr class="hover:bg-slate-50/80">
+                    <td class="px-4 py-2.5 text-slate-500">${idx + 1}</td>
+                    <td class="px-4 py-2.5 font-mono text-xs text-slate-600">${esc(row.student.nisn || "—")}</td>
+                    <td class="px-4 py-2.5 font-medium text-slate-900">${esc(row.student.name)}</td>
+                    ${row.scoresPerAssessment.map((sc) => `
+                      <td class="px-3 py-2.5 text-center font-medium ${sc === null ? "text-slate-300" : "text-slate-800"}">${sc !== null ? sc : "-"}</td>
+                    `).join("")}
+                    <td class="px-4 py-2.5 text-center font-bold bg-emerald-50/40 text-slate-900">${row.avgScore !== null ? row.avgScore : "-"}</td>
+                    <td class="px-4 py-2.5 text-center">
+                      ${row.avgScore === null
+                        ? `<span class="text-xs text-slate-400">-</span>`
+                        : row.passedOverall
+                          ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700">Tuntas</span>`
+                          : `<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700">Perlu Pembinaan</span>`
+                      }
+                    </td>
+                  </tr>
+                `).join("") || `
+                  <tr><td colspan="${5 + rekap.matchingAssessments.length}" class="px-5 py-8 text-center text-slate-400 text-sm">Belum ada data siswa pada Kelas ${esc(rekapFilterClass)}.</td></tr>
+                `}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function exportRekapCsv() {
+  const rekap = getRekapData(rekapFilterClass, rekapFilterSubject);
+  if (!rekap.matchingAssessments.length) return;
+
+  const header = [
+    "No",
+    "NISN",
+    "Nama Peserta Didik",
+    ...rekap.matchingAssessments.map((a, i) => `"Asesmen ${i + 1}: ${String(a.title).replace(/"/g, '""')}"`),
+    "Rata-Rata Akhir",
+    "Keterangan"
+  ];
+
+  const rows = [
+    header,
+    ...rekap.studentRows.map((row, idx) => [
+      idx + 1,
+      row.student.nisn || "",
+      `"${String(row.student.name || "").replace(/"/g, '""')}"`,
+      ...row.scoresPerAssessment.map((sc) => (sc !== null ? sc : "")),
+      row.avgScore !== null ? row.avgScore : "",
+      row.avgScore === null ? "-" : row.passedOverall ? "Tuntas" : "Perlu Pembinaan"
+    ])
+  ];
+
+  const csvContent = "\ufeff" + rows.map((r) => r.join(",")).join("\r\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `Leger_Rekap_${rekapFilterSubject}_Kelas_${rekapFilterClass}.csv`.replace(/\s+/g, "_");
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  showToast("Leger Rekap Nilai (.CSV) berhasil diunduh.");
+}
+
+function printRekapLeger() {
+  const rekap = getRekapData(rekapFilterClass, rekapFilterSubject);
+  if (!rekap.matchingAssessments.length) return;
+  const p = db.profile;
+  const subjLower = (rekapFilterSubject || "").trim().toLowerCase();
+  const normClass = normalizeClassName(rekapFilterClass);
+  const teacher =
+    db.teachers.find((t) => (t.subject || "").trim().toLowerCase() === subjLower) ||
+    db.teachers.find((t) => normalizeClassName((t.subject || "").replace(/^guru kelas\s*/i, "")) === normClass) ||
+    db.teachers.find((t) => /^guru kelas/i.test((t.subject || "").trim())) ||
+    db.teachers[0];
+
+  const isClassTeacherSigner = /^guru kelas/i.test((teacher?.subject || "").trim());
+  const signerRoleLabel = isClassTeacherSigner ? `Guru Kelas ${esc(rekapFilterClass)}` : "Guru Mata Pelajaran";
+  const cityLabel = p.city || "................";
+  const todayStr = new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
+
+  const win = window.open("", "_blank", "width=980,height=760");
+  if (!win) {
+    showToast("Pop-up diblokir browser. Izinkan pop-up untuk mencetak leger.", "error");
+    return;
+  }
+
+  win.document.open();
+  win.document.write(`<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <title>Leger Rekap ${esc(rekapFilterSubject)} Kelas ${esc(rekapFilterClass)}</title>
+  <style>
+    @page { size: A4 landscape; margin: 14mm 15mm; }
+    body { font-family: 'Times New Roman', Times, serif; color: #000; line-height: 1.4; margin: 0; padding: 14px; }
+    .doc-kop { border-bottom: 3px double #000; padding-bottom: 8px; margin-bottom: 14px; }
+    .doc-kop-table { width: 100%; border-collapse: collapse; }
+    .doc-table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 10pt; }
+    .doc-table th, .doc-table td { border: 1px solid #000; padding: 5px 7px; }
+    .doc-table th { background: #f3f4f6; text-align: center; }
+    @media print { body { padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="doc-kop">
+    <table class="doc-kop-table">
+      <tr>
+        ${p.logo ? `<td style="width:70px;"><img src="${p.logo}" style="width:60px;height:60px;object-fit:contain;"></td>` : ""}
+        <td style="text-align:center;">
+          <div style="font-size:11.5pt;font-weight:bold;text-transform:uppercase;">${esc(p.kementerian)}</div>
+          ${p.kantorKemenag ? `<div style="font-size:11pt;font-weight:bold;text-transform:uppercase;">${esc(p.kantorKemenag)}</div>` : ""}
+          <div style="font-size:13.5pt;font-weight:bold;text-transform:uppercase;">${esc(p.name)}</div>
+          <div style="font-size:9pt;">${esc(p.address)}</div>
+        </td>
+      </tr>
+    </table>
+  </div>
+  <div style="text-align:center;margin-bottom:12px;">
+    <div style="font-size:12pt;font-weight:bold;text-decoration:underline;">REKAPITULASI NILAI HASIL ASESMEN (LEGER SEMESTER)</div>
+    <div style="font-size:10.5pt;margin-top:2px;">Mata Pelajaran: <b>${esc(rekapFilterSubject)}</b> • Kelas: <b>${esc(rekapFilterClass)}</b> • Tahun Pelajaran ${esc(p.academicYear)} (${esc(p.semester)})</div>
+  </div>
+  <table class="doc-table">
+    <thead>
+      <tr>
+        <th style="width:32px;">No</th>
+        <th style="width:95px;">NISN</th>
+        <th>Nama Peserta Didik</th>
+        ${rekap.matchingAssessments.map((a, i) => `<th>Asesmen ${i + 1}<br><span style="font-weight:normal;font-size:8.5pt;">${esc(a.title)}</span></th>`).join("")}
+        <th style="width:75px;">Rata-Rata</th>
+        <th style="width:105px;">Keterangan</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rekap.studentRows.map((row, idx) => `
+        <tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td style="text-align:center;">${esc(row.student.nisn || "-")}</td>
+          <td>${esc(row.student.name)}</td>
+          ${row.scoresPerAssessment.map((sc) => `<td style="text-align:center;">${sc !== null ? sc : "-"}</td>`).join("")}
+          <td style="text-align:center;font-weight:bold;">${row.avgScore !== null ? row.avgScore : "-"}</td>
+          <td style="text-align:center;">${row.avgScore === null ? "-" : row.passedOverall ? "Tuntas" : "Perlu Pembinaan"}</td>
+        </tr>
+      `).join("")}
+    </tbody>
+  </table>
+  <table style="width:100%;margin-top:22px;font-size:10.5pt;">
+    <tr>
+      <td style="width:50%;">Mengetahui,<br>Kepala Madrasah<br><br><br><br><b><u>${esc(p.head || "........................................")}</u></b><br>NIP. ${esc(p.nip || "................................")}</td>
+      <td style="width:50%;padding-left:60px;">${esc(cityLabel)}, ${esc(todayStr)}<br>${signerRoleLabel}<br><br><br><br><b><u>${esc(teacher?.name || "........................................")}</u></b><br>NIP. ${esc(teacher?.nip || "................................")}</td>
+    </tr>
+  </table>
+  <script>window.onload = function() { setTimeout(function() { window.print(); }, 250); };<\/script>
+</body>
+</html>`);
+  win.document.close();
+}
+
 let selectedDocType = "lengkap";
+let includeTeacherAnswerKey = false;
 
 function saveAndPrintSheet(docType) {
   const form = $("#programFollowUpForm");
@@ -2430,8 +3251,10 @@ function saveAndPrintSheet(docType) {
     const fd = new FormData(form);
     active.remedialText = fd.get("remedialText") || "";
     active.remedialQ = fd.get("remedialQ") || "";
+    active.remedialKey = fd.get("remedialKey") || "";
     active.enrichText = fd.get("enrichText") || "";
     active.enrichQ = fd.get("enrichQ") || "";
+    active.enrichKey = fd.get("enrichKey") || "";
     active.reflection = fd.get("reflection") || "";
     saveDatabase();
   }
@@ -2474,6 +3297,10 @@ function renderDocumentPage() {
             <option value="soal_remedial" ${selectedDocType === "soal_remedial" ? "selected" : ""}>4. Lembar Soal Remedial Siswa (Siap Cetak)</option>
             <option value="soal_pengayaan" ${selectedDocType === "soal_pengayaan" ? "selected" : ""}>5. Lembar Soal Pengayaan Siswa (Siap Cetak)</option>
           </select>
+          <label class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer select-none">
+            <input type="checkbox" id="toggleAnswerKeyChk" ${includeTeacherAnswerKey ? "checked" : ""} class="rounded border-slate-300 text-emerald-700 focus:ring-emerald-600">
+            <span>Sertakan Kunci Jawaban Guru</span>
+          </label>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <button type="button" onclick="printDocument()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-xs">
@@ -2574,7 +3401,20 @@ function buildDocumentHTML(a, docType) {
     const autoBank = generateEnrichedQuestionBank(a);
     const sheetTitle = isRemedial ? "LEMBAR SOAL ASESMEN REMEDIAL" : "LEMBAR SOAL PROGRAM PENGAYAAN";
     const questionBody = isRemedial ? (a.remedialQ || autoBank.remedialQ) : (a.enrichQ || autoBank.enrichQ);
+    const answerKeyBody = isRemedial ? (a.remedialKey || autoBank.remedialKey) : (a.enrichKey || autoBank.enrichKey);
     const targetList = isRemedial ? stats.belumTuntas : stats.tuntas;
+
+    const teacherKeySection = includeTeacherAnswerKey ? `
+      <div style="page-break-before:always;break-before:page;margin-top:20px;padding-top:14px;border-top:2px dashed #94a3b8;">
+        ${kopHTML}
+        <div style="text-align:center;margin-bottom:12px;">
+          <div style="font-size:12pt;font-weight:bold;text-decoration:underline;">KUNCI JAWABAN &amp; PEDOMAN PENSKORAN (${isRemedial ? "REMEDIAL" : "PENGAYAAN"})</div>
+          <div style="font-size:10pt;margin-top:2px;">Pegangan Guru • ${esc(a.subject)} Kelas ${esc(a.class)} • Materi: ${esc(a.title)}</div>
+        </div>
+        <div style="border:1px solid #000;padding:12px 14px;font-size:10.5pt;white-space:pre-line;line-height:1.55;">${esc(answerKeyBody)}</div>
+        ${signatureBlock}
+      </div>
+    ` : "";
 
     return `
       ${kopHTML}
@@ -2625,6 +3465,7 @@ function buildDocumentHTML(a, docType) {
       </div>
 
       ${signatureBlock}
+      ${teacherKeySection}
     `;
   }
 
@@ -2664,12 +3505,12 @@ function buildDocumentHTML(a, docType) {
       <thead>
         <tr>
           <th>Jumlah Siswa</th>
-          <th>Rata-Rata Kelas</th>
-          <th>Nilai Tertinggi</th>
-          <th>Nilai Terendah</th>
-          <th>Tuntas (≥ ${stats.kktp})</th>
-          <th>Belum Tuntas (&lt; ${stats.kktp})</th>
-          <th>Persentase Ketuntasan</th>
+          <th>Rata-Rata</th>
+          <th>Tertinggi</th>
+          <th>Terendah</th>
+          <th>Tuntas Awal (≥ ${stats.kktp})</th>
+          <th>Remedial (&lt; ${stats.kktp})</th>
+          <th>Ketuntasan Akhir</th>
         </tr>
       </thead>
       <tbody>
@@ -2678,41 +3519,85 @@ function buildDocumentHTML(a, docType) {
           <td><b>${stats.avg}</b></td>
           <td>${stats.highest}</td>
           <td>${stats.lowest}</td>
-          <td>${stats.tuntas.length} siswa</td>
+          <td>${stats.tuntas.length} siswa (${stats.pctTuntas}%)</td>
           <td>${stats.belumTuntas.length} siswa</td>
-          <td><b>${stats.pctTuntas}%</b></td>
+          <td><b>${stats.tuntasAkhir.length} siswa (${stats.pctTuntasAkhir}%)</b></td>
         </tr>
       </tbody>
     </table>
   `;
+
+  const hasAnyRemedialScore = stats.belumTuntas.some((x) => x.hasRemedialScore);
 
   const studentScoresTable = `
     <div style="font-weight:bold;font-size:11pt;margin-top:14px;margin-bottom:4px;">A. Daftar Hasil Penilaian &amp; Ketuntasan Peserta Didik</div>
     <table class="doc-table">
       <thead>
         <tr>
-          <th style="width:36px;">No</th>
-          <th style="width:110px;">NISN</th>
+          <th style="width:34px;">No</th>
+          <th style="width:100px;">NISN</th>
           <th>Nama Peserta Didik</th>
-          <th style="width:70px;">Nilai</th>
-          <th style="width:110px;">Keterangan</th>
-          <th style="width:120px;">Tindak Lanjut</th>
+          <th style="width:65px;">Nilai Awal</th>
+          ${hasAnyRemedialScore ? `<th style="width:68px;">Remedial</th><th style="width:68px;">Nilai Akhir</th>` : ""}
+          <th style="width:105px;">Keterangan</th>
+          <th style="width:105px;">Tindak Lanjut</th>
         </tr>
       </thead>
       <tbody>
-        ${stats.entries.map((item, idx) => `
+        ${stats.entries.map((item, idx) => {
+          const ketText = !item.hasScore
+            ? "Belum Dinilai"
+            : item.passed
+              ? "Tuntas"
+              : item.passedAfterRemedial
+                ? "Tuntas (Rem)"
+                : "Belum Tuntas";
+          return `
+            <tr>
+              <td style="text-align:center;">${idx + 1}</td>
+              <td style="text-align:center;">${esc(item.student.nisn || "-")}</td>
+              <td>${esc(item.student.name)}</td>
+              <td style="text-align:center;font-weight:bold;">${item.hasScore ? item.score : "-"}</td>
+              ${hasAnyRemedialScore ? `
+                <td style="text-align:center;">${item.hasRemedialScore ? item.remedialScore : "-"}</td>
+                <td style="text-align:center;font-weight:bold;">${item.hasScore ? item.finalScore : "-"}</td>
+              ` : ""}
+              <td style="text-align:center;">${ketText}</td>
+              <td style="text-align:center;">${!item.hasScore ? "-" : item.passed ? "Pengayaan" : "Remedial"}</td>
+            </tr>
+          `;
+        }).join("")}
+      </tbody>
+    </table>
+  `;
+
+  const remedialResultSubTable = stats.belumTuntas.length > 0 ? `
+    <div style="font-weight:bold;font-size:10.5pt;margin-top:12px;margin-bottom:4px;">Rekapitulasi Pelaksanaan &amp; Hasil Nilai Remedial:</div>
+    <table class="doc-table">
+      <thead>
+        <tr>
+          <th style="width:34px;">No</th>
+          <th>Nama Peserta Didik</th>
+          <th style="width:80px;">Nilai Awal</th>
+          <th style="width:90px;">Nilai Remedial</th>
+          <th style="width:85px;">Nilai Akhir</th>
+          <th style="width:120px;">Status Akhir</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${stats.belumTuntas.map((x, i) => `
           <tr>
-            <td style="text-align:center;">${idx + 1}</td>
-            <td style="text-align:center;">${esc(item.student.nisn || "-")}</td>
-            <td>${esc(item.student.name)}</td>
-            <td style="text-align:center;font-weight:bold;">${item.hasScore ? item.score : "-"}</td>
-            <td style="text-align:center;">${!item.hasScore ? "Belum Dinilai" : item.passed ? "Tuntas" : "Belum Tuntas"}</td>
-            <td style="text-align:center;">${!item.hasScore ? "-" : item.passed ? "Pengayaan" : "Remedial"}</td>
+            <td style="text-align:center;">${i + 1}</td>
+            <td>${esc(x.student.name)}</td>
+            <td style="text-align:center;">${x.score}</td>
+            <td style="text-align:center;">${x.hasRemedialScore ? x.remedialScore : "-"}</td>
+            <td style="text-align:center;font-weight:bold;">${x.finalScore}</td>
+            <td style="text-align:center;">${!x.hasRemedialScore ? "Belum Tes Ulang" : x.passedAfterRemedial ? "Tuntas" : "Belum Tuntas"}</td>
           </tr>
         `).join("")}
       </tbody>
     </table>
-  `;
+  ` : "";
 
   const followUpSection = `
     <div style="font-weight:bold;font-size:11pt;margin-top:16px;margin-bottom:6px;">
@@ -2731,7 +3616,7 @@ function buildDocumentHTML(a, docType) {
             <b>Bentuk Kegiatan:</b><br>
             ${esc(a.remedialText || "Bimbingan belajar ulang secara individu/kelompok dan pengerjaan soal latihan remedial.")}<br><br>
             <b>Peserta Remedial (${stats.belumTuntas.length} siswa):</b><br>
-            ${stats.belumTuntas.length ? stats.belumTuntas.map((x, i) => `${i + 1}. ${esc(x.student.name)} (${x.score})`).join("<br>") : "Tidak ada (100% tuntas)."}
+            ${stats.belumTuntas.length ? stats.belumTuntas.map((x, i) => `${i + 1}. ${esc(x.student.name)} (${x.score}${x.hasRemedialScore ? ` → Akhir: ${x.finalScore}` : ""})`).join("<br>") : "Tidak ada (100% tuntas)."}
           </td>
           <td>
             <b>Bentuk Kegiatan:</b><br>
@@ -2743,9 +3628,11 @@ function buildDocumentHTML(a, docType) {
       </tbody>
     </table>
 
+    ${remedialResultSubTable}
+
     <div style="margin-top:12px;border:1px solid #000;padding:8px 10px;font-size:10.5pt;">
       <b>Catatan Refleksi Guru:</b><br>
-      ${esc(a.reflection || `Ketuntasan klasikal mencapai ${stats.pctTuntas}%. Tindak lanjut dilaksanakan sesuai jadwal pembelajaran berikutnya.`)}
+      ${esc(a.reflection || `Ketuntasan klasikal awal mencapai ${stats.pctTuntas}% dan setelah remedial menjadi ${stats.pctTuntasAkhir}%. Tindak lanjut dilaksanakan sesuai jadwal pembelajaran berikutnya.`)}
     </div>
   `;
 
@@ -2900,8 +3787,66 @@ function renderBackupPage() {
           Reset Semua Data
         </button>
       </div>
+
+      <!-- Kolaborasi Guru Mapel: Ekspor & Impor Parsial Per Asesmen -->
+      <div class="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4">
+        <div>
+          <h3 class="font-display font-bold text-base text-slate-900 flex items-center gap-2">
+            <i data-lucide="git-merge" class="w-4 h-4 text-teal-700"></i>
+            <span>Kolaborasi Guru Mapel (Ekspor &amp; Gabung Per Asesmen)</span>
+          </h3>
+          <p class="text-xs text-slate-500 mt-1">Guru mata pelajaran dapat mengekspor 1 file asesmen saja, lalu Wali Kelas/Operator menggabungkannya tanpa menimpa data siswa atau asesmen lain.</p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div class="text-xs font-bold text-slate-800">1. Ekspor 1 Kegiatan Asesmen</div>
+            <select id="partialExportAssessmentSelect" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white">
+              ${db.assessments.map((a) => `<option value="${a.id}">${esc(a.title)} (${esc(a.subject)} - Kls ${esc(a.class)})</option>`).join("") || `<option value="">Belum ada asesmen</option>`}
+            </select>
+            <button type="button" onclick="exportSingleAssessmentJson()" ${db.assessments.length === 0 ? "disabled" : ""}
+              class="w-full py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold transition">
+              Unduh File Asesmen (.JSON)
+            </button>
+          </div>
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div class="text-xs font-bold text-slate-800">2. Gabungkan File Asesmen dari Guru Lain</div>
+            <p class="text-[11px] text-slate-500">Data siswa dicocokkan otomatis berdasarkan NISN/Nama pada kelas terkait.</p>
+            <label class="block w-full text-center cursor-pointer py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition">
+              Pilih File Asesmen (.JSON)
+              <input id="mergeSingleAssessmentInput" type="file" accept=".json,application/json" class="hidden">
+            </label>
+          </div>
+        </div>
+      </div>
     </div>
   `;
+}
+
+function exportSingleAssessmentJson() {
+  const sel = $("#partialExportAssessmentSelect");
+  const target = db.assessments.find((a) => a.id === sel?.value);
+  if (!target) return;
+  const studentsInClass = getStudentsForAssessment(target);
+  const studentMap = {};
+  for (const st of studentsInClass) {
+    studentMap[st.id] = { nisn: st.nisn, name: st.name, class: st.class };
+  }
+  const bundle = {
+    type: "asesmen_mi_single_export",
+    exportedAt: new Date().toISOString(),
+    assessment: target,
+    studentMap
+  };
+  const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `Asesmen_${target.subject}_Kelas_${target.class}_${target.title}.json`.replace(/\s+/g, "_");
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast("File asesmen tunggal berhasil diekspor.");
 }
 
 function downloadJsonBackup() {
@@ -3202,6 +4147,10 @@ function bindDynamicEvents() {
       paperName,
       paperText,
       scores: {},
+      remedialScores: {},
+      itemCount: 0,
+      itemMaxScores: [],
+      itemScores: {},
       remedialText: "",
       remedialQ: "",
       enrichText: "",
@@ -3212,7 +4161,9 @@ function bindDynamicEvents() {
     if (paperText) {
       const gen = generateEnrichedQuestionBank(newItem);
       newItem.remedialQ = gen.remedialQ;
+      newItem.remedialKey = gen.remedialKey;
       newItem.enrichQ = gen.enrichQ;
+      newItem.enrichKey = gen.enrichKey;
     }
 
     db.assessments.push(newItem);
@@ -3227,6 +4178,13 @@ function bindDynamicEvents() {
     render();
   });
 
+  $("#importScoreCsvInput")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      handleScoreCsvImport(file);
+    }
+  });
+
   $("#updatePaperInput")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     const active = db.assessments.find((x) => x.id === selectedAssessmentId);
@@ -3235,10 +4193,89 @@ function bindDynamicEvents() {
     active.paperText = await extractTextFromUploadedFile(file);
     const gen = generateEnrichedQuestionBank(active);
     active.remedialQ = gen.remedialQ;
+    active.remedialKey = gen.remedialKey;
     active.enrichQ = gen.enrichQ;
+    active.enrichKey = gen.enrichKey;
     saveDatabase();
     showToast(`Naskah "${file.name}" berhasil dibaca & soal diperbarui.`);
     render();
+  });
+
+  // Auto-save per kolom nilai saat berpindah input (blur)
+  document.querySelectorAll(".score-input").forEach((inp) => {
+    inp.addEventListener("blur", (e) => {
+      const active = db.assessments.find((x) => x.id === selectedAssessmentId);
+      if (!active) return;
+      const stId = e.target.dataset.studentId;
+      const rawVal = String(e.target.value ?? "").trim();
+      const statusCell = document.querySelector(`.status-cell[data-status-for="${stId}"]`);
+
+      if (rawVal === "" || isNaN(Number(rawVal))) {
+        delete active.scores[stId];
+        if (statusCell) statusCell.innerHTML = `<span class="text-xs text-slate-400">Belum dinilai</span>`;
+      } else {
+        const clamped = Math.min(100, Math.max(0, Number(rawVal)));
+        e.target.value = clamped;
+        active.scores[stId] = clamped;
+        const passed = clamped >= Number(active.kktp || 75);
+        if (statusCell) {
+          statusCell.innerHTML = passed
+            ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700">Tuntas</span>`
+            : `<span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700">Remedial</span>`;
+        }
+      }
+      saveDatabase();
+    });
+  });
+
+  // Event Mode Analisis Butir Soal: ubah bobot maks & input skor per butir
+  document.querySelectorAll(".item-max-input").forEach((inp) => {
+    inp.addEventListener("change", (e) => {
+      const active = db.assessments.find((x) => x.id === selectedAssessmentId);
+      if (!active) return;
+      const idx = Number(e.target.dataset.itemIdx);
+      const val = Math.max(0.5, Number(e.target.value) || 1);
+      e.target.value = val;
+      active.itemMaxScores[idx] = val;
+      recalculateAllScoresFromItems(active);
+      saveDatabase();
+      render();
+    });
+  });
+
+  document.querySelectorAll(".item-cell-input").forEach((inp) => {
+    inp.addEventListener("blur", (e) => {
+      const active = db.assessments.find((x) => x.id === selectedAssessmentId);
+      if (!active) return;
+      const stId = e.target.dataset.studentId;
+      const qIdx = Number(e.target.dataset.qIdx);
+      const maxSc = Number(active.itemMaxScores?.[qIdx]) || 1;
+      const raw = String(e.target.value ?? "").trim();
+
+      if (!active.itemScores[stId]) active.itemScores[stId] = [];
+      if (raw === "" || isNaN(Number(raw))) {
+        active.itemScores[stId][qIdx] = "";
+      } else {
+        const clamped = Math.min(maxSc, Math.max(0, Number(raw)));
+        e.target.value = clamped;
+        active.itemScores[stId][qIdx] = clamped;
+      }
+
+      const newTotal = recalculateStudentScoreFromItems(active, stId);
+      const totalCell = document.querySelector(`.item-total-cell[data-total-for="${stId}"]`);
+      const statusCell = document.querySelector(`.status-cell[data-status-for="${stId}"]`);
+      if (totalCell) totalCell.textContent = newTotal !== null ? newTotal : "-";
+      if (statusCell) {
+        if (newTotal === null) {
+          statusCell.innerHTML = `<span class="text-[11px] text-slate-400">-</span>`;
+        } else if (newTotal >= Number(active.kktp || 75)) {
+          statusCell.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700">Tuntas</span>`;
+        } else {
+          statusCell.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700">Remedial</span>`;
+        }
+      }
+      saveDatabase();
+    });
   });
 
   $("#saveScoresForm")?.addEventListener("submit", (e) => {
@@ -3251,7 +4288,7 @@ function bindDynamicEvents() {
       if (key.startsWith("score_")) {
         const stId = key.replace("score_", "");
         if (String(val).trim() !== "") {
-          newScores[stId] = Number(val);
+          newScores[stId] = Math.min(100, Math.max(0, Number(val)));
         }
       }
     }
@@ -3267,6 +4304,17 @@ function bindDynamicEvents() {
     render();
   });
 
+  // Rekap & Grafik Lintas Asesmen
+  $("#rekapClassSelect")?.addEventListener("change", (e) => {
+    rekapFilterClass = e.target.value;
+    render();
+  });
+
+  $("#rekapSubjectSelect")?.addEventListener("change", (e) => {
+    rekapFilterSubject = e.target.value;
+    render();
+  });
+
   $("#analysisPaperInput")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     const active = db.assessments.find((x) => x.id === selectedAssessmentId);
@@ -3275,7 +4323,9 @@ function bindDynamicEvents() {
     active.paperText = await extractTextFromUploadedFile(file);
     const gen = generateEnrichedQuestionBank(active);
     active.remedialQ = gen.remedialQ;
+    active.remedialKey = gen.remedialKey;
     active.enrichQ = gen.enrichQ;
+    active.enrichKey = gen.enrichKey;
     saveDatabase();
     showToast(`Naskah "${file.name}" berhasil diekstrak ke soal remedial & pengayaan.`);
     render();
@@ -3288,8 +4338,10 @@ function bindDynamicEvents() {
     const fd = new FormData(e.target);
     active.remedialText = fd.get("remedialText") || "";
     active.remedialQ = fd.get("remedialQ") || "";
+    active.remedialKey = fd.get("remedialKey") || "";
     active.enrichText = fd.get("enrichText") || "";
     active.enrichQ = fd.get("enrichQ") || "";
+    active.enrichKey = fd.get("enrichKey") || "";
     active.reflection = fd.get("reflection") || "";
     saveDatabase();
     showToast("Program tindak lanjut & naskah soal berhasil disimpan.");
@@ -3304,6 +4356,61 @@ function bindDynamicEvents() {
   $("#selectDocType")?.addEventListener("change", (e) => {
     selectedDocType = e.target.value;
     render();
+  });
+
+  $("#toggleAnswerKeyChk")?.addEventListener("change", (e) => {
+    includeTeacherAnswerKey = e.target.checked;
+    render();
+  });
+
+  // Merge Single Assessment JSON (Kolaborasi Guru Mapel)
+  $("#mergeSingleAssessmentInput")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.target.result);
+        if (parsed?.type !== "asesmen_mi_single_export" || !parsed.assessment) {
+          showToast("Format file bukan ekspor asesmen tunggal yang valid.", "error");
+          return;
+        }
+        const incoming = hydrateDatabase({ assessments: [parsed.assessment] }).assessments[0];
+        const sMap = parsed.studentMap || {};
+        const localClassStudents = getStudentsForAssessment(incoming);
+
+        const remappedScores = {};
+        const remappedRemedial = {};
+        const remappedItems = {};
+
+        for (const [oldId, meta] of Object.entries(sMap)) {
+          const matched =
+            (meta.nisn && localClassStudents.find((s) => s.nisn && s.nisn === meta.nisn)) ||
+            localClassStudents.find((s) => s.name.toLowerCase() === String(meta.name || "").toLowerCase());
+          const targetStId = matched ? matched.id : oldId;
+          if (incoming.scores?.[oldId] !== undefined) remappedScores[targetStId] = incoming.scores[oldId];
+          if (incoming.remedialScores?.[oldId] !== undefined) remappedRemedial[targetStId] = incoming.remedialScores[oldId];
+          if (incoming.itemScores?.[oldId] !== undefined) remappedItems[targetStId] = incoming.itemScores[oldId];
+        }
+
+        incoming.id = createId();
+        incoming.scores = Object.keys(remappedScores).length ? remappedScores : incoming.scores;
+        incoming.remedialScores = Object.keys(remappedRemedial).length ? remappedRemedial : incoming.remedialScores;
+        incoming.itemScores = Object.keys(remappedItems).length ? remappedItems : incoming.itemScores;
+
+        if (!db.subjects.includes(incoming.subject)) db.subjects.push(incoming.subject);
+        if (!db.classes.includes(incoming.class)) db.classes.push(incoming.class);
+
+        db.assessments.push(incoming);
+        selectedAssessmentId = incoming.id;
+        saveDatabase();
+        showToast(`Asesmen "${incoming.title}" berhasil digabungkan!`);
+        navigate("analisis");
+      } catch {
+        showToast("Gagal membaca file asesmen JSON.", "error");
+      }
+    };
+    reader.readAsText(file);
   });
 
   // Restore JSON
